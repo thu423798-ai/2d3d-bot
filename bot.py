@@ -1,5 +1,6 @@
 import re
 import os
+import json
 import threading
 from itertools import permutations
 from flask import Flask
@@ -8,12 +9,13 @@ from telegram.ext import ApplicationBuilder, MessageHandler, CommandHandler, fil
 
 BOT_TOKEN = "9155255909:AAG9OBZkKd87JrRtHCVSp5RFo4QIT04pMXs"
 FORWARD_CHAT_ID = -1005778848050
+LEDGER_FILE = "ledger.json"
 
 web_app = Flask(__name__)
 
 @web_app.route('/')
 def home():
-    return "U Aung 2D 3D Bot is running 24/7!"
+    return "U Aung 2D 3D Bot (V9) is running 24/7!"
 
 def run_web():
     port = int(os.environ.get("PORT", 10000))
@@ -26,6 +28,19 @@ if os.path.exists("forward_id.txt"):
         except:
             pass
 
+def load_ledger():
+    if os.path.exists(LEDGER_FILE):
+        try:
+            with open(LEDGER_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except:
+            pass
+    return {"total_money": 0, "total_bets": 0, "users": {}, "groups": {}}
+
+def save_ledger(data):
+    with open(LEDGER_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+
 async def set_forward_group(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global FORWARD_CHAT_ID
     FORWARD_CHAT_ID = update.effective_chat.id
@@ -37,9 +52,42 @@ async def get_chat_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     await update.message.reply_text(f"ဒီ Group ရဲ့ ID အစစ်မှာ:\n`{chat_id}`", parse_mode="Markdown")
 
+async def show_total_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    data = load_ledger()
+    if data["total_money"] == 0:
+        await update.message.reply_text("📊 လက်ရှိ မှတ်တမ်းတင်ထားသော စာရင်း မရှိသေးပါ။")
+        return
+
+    msg = (
+        f"📊 **စာရင်းချုပ် (Grand Total)**\n"
+        f"──────────────\n"
+        f"🔢 စုစုပေါင်းကွက်ရေ: **{data['total_bets']:,} ကွက်**\n"
+        f"💰 စုစုပေါင်းငွေ: **{data['total_money']:,} ကျပ်**\n"
+        f"──────────────\n"
+        f"👥 **ထိုးသားအလိုက် စာရင်းချုပ်:**\n"
+    )
+    for user, amt in data["users"].items():
+        msg += f"• {user}: {amt:,} ကျပ်\n"
+
+    if data.get("groups"):
+        msg += "\n🏠 **Group အလိုက် စာရင်းချုပ်:**\n"
+        for grp, amt in data["groups"].items():
+            msg += f"• {grp}: {amt:,} ကျပ်\n"
+
+    msg += "\n_(စာရင်းအသစ်ပြန်စလိုပါက /clear ဟု ရိုက်ပါ)_"
+    await update.message.reply_text(msg, parse_mode="Markdown")
+
+async def clear_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    save_ledger({"total_money": 0, "total_bets": 0, "users": {}, "groups": {}})
+    await update.message.reply_text("🗑️ စာရင်းချုပ် မှတ်တမ်းအဟောင်းများကို ရှင်းလင်းပြီးပါပြီ (သုညမှ ပြန်စပါမည်)။")
+
 def parse_line_bet(line: str):
     raw = line.strip()
     if not raw:
+        return 0, 0
+
+    # အချိန်/စာရင်းချုပ် စာကြောင်းများ (Am, Pm, T., P.) ပါလျှင် ကျော်မည်
+    if re.search(r'(?i)\b(?:am|pm)\b|T\.\s*\d+|P\.\s*\d+', raw):
         return 0, 0
 
     # ၁။ ကပ် / အကပ်
@@ -155,9 +203,18 @@ async def handle_bet_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     text = update.message.text
     sender = update.message.from_user.full_name
+    chat_title = update.effective_chat.title or "Private"
     total_money, total_bets = calculate_full_message(text)
 
     if total_money > 0:
+        # စာရင်းချုပ်ထဲသို့ အလိုအလျောက် ပေါင်းထည့်သိမ်းဆည်းခြင်း
+        data = load_ledger()
+        data["total_money"] += total_money
+        data["total_bets"] += total_bets
+        data["users"][sender] = data["users"].get(sender, 0) + total_money
+        data["groups"][chat_title] = data["groups"].get(chat_title, 0) + total_money
+        save_ledger(data)
+
         reply_text = (
             f"✅ **စာရင်းလက်ခံရရှိပါသည်**\n"
             f"👤 ထိုးသား: {sender}\n"
@@ -168,12 +225,13 @@ async def handle_bet_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
         if update.effective_chat.id != FORWARD_CHAT_ID:
             forward_text = (
-                f"📥 **စာရင်းအသစ် ({sender})**\n"
+                f"📥 **စာရင်းအသစ် ({sender} - {chat_title})**\n"
                 f"──────────────\n"
                 f"{text}\n"
                 f"──────────────\n"
                 f"🔢 ကွက်ရေ: {total_bets} ကွက်\n"
-                f"💰 **Total: {total_money:,} ကျပ်**"
+                f"💰 **Total: {total_money:,} ကျပ်**\n"
+                f"📊 လက်ရှိစုစုပေါင်း: {data['total_money']:,} ကျပ်"
             )
             try:
                 await context.bot.send_message(
@@ -186,10 +244,12 @@ async def handle_bet_message(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 if __name__ == '__main__':
     threading.Thread(target=run_web, daemon=True).start()
-    print("U Aung 2D 3D Bot (Render) စတင်အလုပ်လုပ်နေပါပြီ...")
+    print("U Aung 2D 3D Bot (V9) စတင်အလုပ်လုပ်နေပါပြီ...")
     app = ApplicationBuilder().token(BOT_TOKEN).build()
     app.add_handler(CommandHandler("id", get_chat_id))
     app.add_handler(CommandHandler("setforward", set_forward_group))
+    app.add_handler(CommandHandler("total", show_total_summary))
+    app.add_handler(CommandHandler("clear", clear_summary))
     app.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), handle_bet_message))
     app.run_polling(drop_pending_updates=True)
-      
+    
